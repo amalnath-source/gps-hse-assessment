@@ -40,7 +40,10 @@ video#cam.pip{position:fixed;right:10px;bottom:10px;width:96px;border:2px solid 
 .fact{background:var(--sand);border-radius:8px;padding:10px}
 .fact b{display:block;font:600 18px Poppins,Arial,sans-serif;color:var(--brown)}
 .fact span{font-size:12px;color:var(--muted)}
-.qhead{display:flex;justify-content:space-between;font-size:13px;color:var(--muted);font-weight:600}
+.qhead{display:flex;justify-content:space-between;align-items:center;font-size:13px;color:var(--muted);font-weight:600}
+.qflag{width:auto;margin:0 8px 0 0;padding:4px 10px;font-size:12px;font-weight:700;border-radius:14px;background:#fff;color:#B0791A;border:1px dashed #B0791A;cursor:pointer}
+.qflag.on{background:#B0791A;color:#fff;border-style:solid}
+.qflag:disabled{opacity:.6}
 .tbar{height:8px;background:var(--line);border-radius:4px;overflow:hidden;margin:8px 0 16px}
 .tbar div{height:100%;background:var(--teal);width:100%}
 .qtext{font-size:17px;line-height:1.5;margin-bottom:6px;font-weight:500}
@@ -115,7 +118,7 @@ html.deep #sLogin{display:none!important}html.deep #sLoading{display:block!impor
       <label for="rqName">Full name</label><input type="text" id="rqName" autocomplete="name">
       <label for="rqDes">Designation</label><input type="text" id="rqDes" placeholder="e.g. HSE Officer, HSE Advisor">
       <label for="rqId">Employee ID</label><input type="text" id="rqId" autocomplete="off">
-      <label for="rqProj">Project / department (optional)</label><input type="text" id="rqProj">
+      <label for="rqProj">Project</label><select id="rqProj" style="width:100%;padding:12px;border:1px solid var(--line);border-radius:6px;font-size:16px;background:#fff"><option value="">Loading projects…</option></select>
       <label>Are you HSE staff (working in an HSE role)?</label>
       <div class="chk"><input type="radio" name="rqHse" id="rqHseY" value="yes"><label for="rqHseY" style="margin:0">Yes, I work in HSE</label></div>
       <div class="chk"><input type="radio" name="rqHse" id="rqHseN" value="no"><label for="rqHseN" style="margin:0">No, I am in another role</label></div>
@@ -240,9 +243,10 @@ html.deep #sLogin{display:none!important}html.deep #sLoading{display:block!impor
 
   <!-- 5. Question -->
   <section id="sQuiz" class="card hidden">
-    <div class="qhead"><span id="qNum"></span><span id="qTime"></span></div>
+    <div class="qhead"><span id="qNum"></span><span><button type="button" id="qFlag" class="qflag hidden" title="Check test only: send this question to Further Review">&#9873; Flag</button> <span id="qTime"></span></span></div>
     <div class="tbar"><div id="qBar"></div></div>
     <div class="warnbox hidden" id="awayWarn">You left the assessment &ndash; this has been recorded.</div>
+    <div class="warnbox hidden" id="reloadWarn"><b>Your test page was closed.</b> <span id="reloadText"></span> <button type="button" id="reloadOk" style="width:auto;margin:8px 0 0;padding:6px 14px">OK, I understand</button></div>
     <div class="qtext" id="qText"></div>
     <div id="qOpts"></div>
     <div class="err" id="quizErr"></div>
@@ -384,7 +388,7 @@ async function api(action, data, tries) {
   if (u.get('id')) $('empId').value = u.get('id');
   if (u.get('code')) $('code').value = u.get('code');
   if (u.get('retry')) { $('practiceBanner').classList.remove('hidden'); show('sRetry'); }
-  if (u.get('request')) { show('sReq'); verInit('rq'); }
+  if (u.get('request')) { show('sReq'); verInit('rq'); rqProjects(); }
   if (u.get('aw')) awInit(u.get('aw'));
   if (u.get('fb')) fbInit(u.get('fb'), u.get('k') || '');
   document.documentElement.classList.remove('deep');
@@ -750,6 +754,8 @@ $('btnStart').addEventListener('click', async () => {
     S.page = r.page || S.page;
     if (r.isTest) $('testBanner').classList.remove('hidden');
     if (r.trial) $('practiceBanner').classList.remove('hidden');
+    S.check = !!r.check; S.flagged = {};
+    if (r.reloaded) { $('reloadText').textContent = r.reloadNote || ''; $('reloadWarn').classList.remove('hidden'); }   // page was closed during a question (phone browser crash)
     S.inQuiz = true;
     (S.pending || []).forEach(x => logEvent(x[0], x[1], ''));
     S.pending = [];
@@ -880,6 +886,7 @@ function showQuestion(q) {
   $('quizErr').textContent = '';
   $('qNum').textContent = 'Question ' + q.seq + ' of ' + q.total;
   $('qText').textContent = q.text;
+  flagBtn();
   const box = $('qOpts');
   try { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); } catch (e) {}
   box.innerHTML = '';
@@ -899,11 +906,38 @@ function showQuestion(q) {
     const at = 2500 + Math.random() * Math.max(1000, (Number(q.remaining) - 5) * 1000);
     const label = 'Q' + q.seq;
     S.snapT = setTimeout(() => snapshot(label), at);
+    const every = Math.max(5, Number(S.page.snapEvery) || 15);
+    const t0 = Date.now();
+    clearInterval(S.snapI);
+    S.snapI = setInterval(() => { if (S.q && S.q.seq === q.seq) snapshot(label + '_t' + Math.round((Date.now() - t0) / 1000)); }, every * 1000);
   }
   clearInterval(S.tick);
   updateTimer();
   S.tick = setInterval(updateTimer, 200);
 }
+
+/* Check tests only: flag a question - it goes to Further Review in the bank at once; click again to undo. */
+function flagBtn() {
+  const b = $('qFlag');
+  const on = !!(S.check && !S.aw && S.q);
+  b.classList.toggle('hidden', !on);
+  if (!on) return;
+  const f = !!S.flagged[S.q.seq];
+  b.classList.toggle('on', f);
+  b.disabled = false;
+  b.innerHTML = f ? '&#9873; Flagged &ndash; undo' : '&#9873; Flag';
+}
+$('reloadOk').addEventListener('click', () => $('reloadWarn').classList.add('hidden'));
+$('qFlag').addEventListener('click', async () => {
+  if (!S.check || !S.q) return;
+  const seq = S.q.seq, want = !S.flagged[seq], b = $('qFlag');
+  b.disabled = true; b.textContent = want ? 'Flagging…' : 'Undoing…';
+  try {
+    const r = await api('flagQ', { token: S.token, seq: seq, on: want }, 2);
+    S.flagged[seq] = !!r.flagged;
+  } catch (e) { $('quizErr').textContent = 'Flag not saved: ' + (e.message || e); }
+  if (S.q && S.q.seq === seq) flagBtn();
+});
 
 function updateTimer() {
   const left = Math.max(0, (S.deadline - Date.now()) / 1000);
@@ -919,6 +953,7 @@ async function answer(key, btn) {
   if (S.aw) return awAnswer(key, btn);
   clearInterval(S.tick);
   clearTimeout(S.snapT);
+  clearInterval(S.snapI);
   if (btn) btn.classList.add('sel');
   Array.prototype.forEach.call(document.querySelectorAll('.opt'), b => { b.disabled = true; });
   stopClip();
@@ -942,8 +977,17 @@ async function answer(key, btn) {
 }
 
 /* ===== Recording ===== */
+/* Each question is recorded in short pieces (VIDEO_PIECE_SEC, default 15 s), each uploaded as soon as it ends:
+   Q07_video, Q07-015_video, Q07-030_video … - if the page closes, only the last few seconds are lost. */
 function startClip(seq) {
   if (!S.stream || S.page.video === false || !window.MediaRecorder) return;
+  S.clipStart = performance.now();
+  S.clipSeq = seq;
+  S.clipGen = (S.clipGen || 0) + 1;
+  startPiece(seq, 0, S.clipGen);
+}
+
+function startPiece(seq, from, gen) {
   const chunks = [];
   let rec;
   try {
@@ -952,15 +996,22 @@ function startClip(seq) {
   rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
   rec.onstop = () => {
     const blob = new Blob(chunks, { type: (rec.mimeType || S.mime || 'video/webm').split(';')[0] });
-    upload(blob, 'Q' + String(seq).padStart(2, '0') + '_video.' + S.ext);
+    if (blob.size) upload(blob, 'Q' + String(seq).padStart(2, '0') + (from ? '-' + String(from).padStart(3, '0') : '') + '_video.' + S.ext);
   };
   rec.start(1000);
   S.recorder = rec;
-  S.clipStart = performance.now();
-  S.clipSeq = seq;
+  const len = Math.max(5, Number(S.page.videoPiece) || 15);
+  clearTimeout(S.pieceT);
+  S.pieceT = setTimeout(() => {
+    if (S.clipGen !== gen || S.recorder !== rec) return;
+    try { rec.stop(); } catch (e) {}
+    startPiece(seq, from + len, gen);
+  }, len * 1000);
 }
 
 function stopClip() {
+  clearTimeout(S.pieceT);
+  S.clipGen = (S.clipGen || 0) + 1;
   if (S.recorder && S.recorder.state !== 'inactive') { try { S.recorder.stop(); } catch (e) {} }
   S.recorder = null;
 }
@@ -1004,6 +1055,7 @@ async function finish() {
   clearInterval(S.camMon);
   clearInterval(S.faceT);
   clearTimeout(S.snapT);
+  clearInterval(S.snapI);
   $('awayWarn').classList.add('hidden');
   stopClip();
   S.clipStart = 0;
@@ -1090,8 +1142,8 @@ async function verInit(p, opt) {
   if (saved && saved.ticket && saved.until > Date.now()) { verDone(p, saved); return; }
   box.innerHTML = '<p class="vt">Step 1 &middot; Confirm your email address</p>' +
     '<div id="' + p + 'GW"><div class="grow"><div class="gbtn" id="' + p + 'G"></div>' +
-    '<button class="gogo" id="' + p + 'Go" title="Continue with this Google account" aria-label="Continue">&#10140;</button><span class="gspin hidden" id="' + p + 'Gs"></span></div>' +
-    '<div class="gcap" id="' + p + 'Gc">Sign in using your Google account</div></div>' +
+    '<span class="gspin hidden" id="' + p + 'Gs"></span></div>' +
+    '<div class="gcap" id="' + p + 'Gc">Sign in using your Google account by clicking above and selecting the account</div></div>' +
     '<div class="or" id="' + p + 'Or">or get a code by email</div>' +
     '<label for="' + p + 'Em">Email address</label><div class="row"><div><input type="text" id="' + p + 'Em" inputmode="email" autocomplete="email"></div><button class="secondary" id="' + p + 'Send">Send code</button></div>' +
     '<div id="' + p + 'S2" class="hidden"><p class="note" id="' + p + 'Sent" style="margin:8px 0 0"></p><label for="' + p + 'Cd">6-digit code from the email</label>' +
@@ -1102,31 +1154,24 @@ async function verInit(p, opt) {
   if (opt.clientId !== undefined) GSI.cid = opt.clientId;
   if (GSI.cid === undefined) { try { GSI.cid = (await api('authInfo', {}, 2)).googleClientId || ''; } catch (e) { GSI.cid = ''; } }
   if (!GSI.cid) { $(p + 'GW').remove(); $(p + 'Or').remove(); return; }
-  // The arrow cannot press Google's own button (it sits inside Google's frame), so it opens Google's "Continue as…" confirmation instead.
-  $(p + 'Go').onclick = () => {
-    verErr(p, '');
-    try { google.accounts.id.prompt(); } catch (e) { /* ignore */ }
-    clearTimeout(S['gHint' + p]);
-    S['gHint' + p] = setTimeout(() => { if (!VER[p] && !S['gBusy' + p]) $(p + 'Gc').textContent = 'If nothing opened, tap the Google button on the left.'; }, 2500);
-  };
   try {
     await verLoadGsi(GSI.cid);
     GSI.target = p;
-    google.accounts.id.renderButton($(p + 'G'), { theme: 'outline', size: 'large', text: 'continue_with', shape: 'pill', width: Math.max(200, Math.min(300, box.clientWidth - 90)) });
+    google.accounts.id.renderButton($(p + 'G'), { theme: 'outline', size: 'large', text: 'continue_with', shape: 'pill', width: Math.max(200, Math.min(300, box.clientWidth - 80)) });   // leaves room for the spinner beside it
     try { google.accounts.id.prompt(); } catch (e) { /* the "Continue as…" pop-up is not available in this browser */ }
-  } catch (e) { $(p + 'G').innerHTML = '<span class="note">Google sign-in could not load here - use the email code below.</span>'; $(p + 'Go').classList.add('hidden'); }
+  } catch (e) { $(p + 'G').innerHTML = '<span class="note">Google sign-in could not load here - use the email code below.</span>'; $(p + 'Gc').classList.add('hidden'); }
 }
 function verErr(p, m) { const e = $(p + 'VErr'); if (e) e.textContent = m || ''; }
 async function verGoogle(p, credential) {
   verErr(p, '');
   // Show that the email was found and is being confirmed (the server check can take a few seconds)
-  S['gBusy' + p] = true; clearTimeout(S['gHint' + p]);
-  const go = $(p + 'Go'), sp = $(p + 'Gs'), cap = $(p + 'Gc');
-  if (go) go.classList.add('hidden'); if (sp) sp.classList.remove('hidden'); if (cap) cap.textContent = 'Email found - confirming, please wait…';
+  S['gBusy' + p] = true;
+  const sp = $(p + 'Gs'), cap = $(p + 'Gc');
+  if (sp) sp.classList.remove('hidden'); if (cap) cap.textContent = 'Email found - confirming, please wait…';
   try { verDone(p, await api('googleSignIn', { credential: credential }, 1)); }
   catch (e) {
     verErr(p, e.message);
-    if (go) go.classList.remove('hidden'); if (sp) sp.classList.add('hidden'); if (cap) cap.textContent = 'Sign in using your Google account';
+    if (sp) sp.classList.add('hidden'); if (cap) cap.textContent = 'Sign in using your Google account by clicking above and selecting the account';
   }
   S['gBusy' + p] = false;
 }
@@ -1170,6 +1215,16 @@ function verReset(p) {
 function verExpired(m) { return /confirm your email address again/i.test(m || ''); }
 
 /* ===== Practice request (launch email) ===== */
+async function rqProjects() {
+  const sel = $('rqProj');
+  try {
+    const list = (await api('authInfo', {}, 2)).projects || [];
+    if (!list.length) throw new Error('no projects');
+    sel.innerHTML = '<option value="">- choose your project -</option>' + list.map(p => '<option>' + vesc(p) + '</option>').join('') + '<option>Other / not listed</option>';
+  } catch (e) {
+    sel.outerHTML = '<input type="text" id="rqProj" placeholder="Your project">';
+  }
+}
 $('btnReq').addEventListener('click', async () => {
   $('rqErr').textContent = '';
   const v = VER.rq;
@@ -1177,7 +1232,7 @@ $('btnReq').addEventListener('click', async () => {
   const hse = document.querySelector('input[name=rqHse]:checked');
   const data = { ticket: v.ticket, name: $('rqName').value.trim(), designation: $('rqDes').value.trim(), empId: $('rqId').value.trim(),
     project: $('rqProj').value.trim(), hse: hse ? hse.value : '' };
-  if (!data.name || !data.designation || !data.empId || !data.hse) { $('rqErr').textContent = 'Please fill in your name, designation and Employee ID, and choose Yes or No.'; return; }
+  if (!data.name || !data.designation || !data.empId || !data.hse || (data.hse === 'yes' && !data.project)) { $('rqErr').textContent = 'Please fill in your name, designation, Employee ID and project, and choose Yes or No.'; return; }
   $('btnReq').disabled = true;
   try {
     const r = await api('requestPractice', data, 1);
